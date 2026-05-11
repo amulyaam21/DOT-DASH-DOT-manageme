@@ -1,0 +1,270 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <EEPROM.h>
+
+// --- DISPLAY SETTINGS ---
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 32
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+// --- PINS ---
+const int BUTTON_PIN    = 2; 
+const int RED_LED_PIN   = 4; // Shows pattern to user
+const int GREEN_LED_PIN = 5; // Shows user's current input
+const int BUZZER_PIN    = 8;
+
+// --- TIMING ---
+const unsigned long DOT_TIME      = 150;
+const unsigned long DASH_TIME     = 3 * DOT_TIME;
+const unsigned long DOT_THRESHOLD = 250;
+const unsigned long SLEEP_TIMEOUT = 30000; 
+
+// --- FREQUENCIES ---
+#define NOTE_C5  523
+#define NOTE_E5  659
+#define NOTE_G5  784
+#define NOTE_C6  1047
+#define NOTE_G6  1568
+
+// --- GAME STATE ---
+int currentLevel = 1;
+int streak = 0;
+int mistakes = 0;
+int highScore = 0;
+char targetChar;
+unsigned long lastActivityTime = 0;
+
+char expectedPattern[10];   
+char remainingPattern[10];  
+int  remainingIndex = 0;    
+
+const char* morseTable[][2] = {
+  {".", "E"}, {"-", "T"}, {".-", "A"}, {"..", "I"},       
+  {"-.", "N"}, {"...", "S"}, {"---", "O"}, {"..-", "U"},   
+  {".--.", "P"}, {"-...", "B"}, {"-.-.", "C"}, {"-..", "D"}, {"..-.", "F"},
+  {"--.", "G"}, {"....", "H"}, {".---", "J"}, {"-.-", "K"}, 
+  {".-..", "L"}, {"--", "M"}, {"--.-", "Q"}, {".-.", "R"}, 
+  {"...-", "V"}, {".--", "W"}, {"-..-", "X"}, {"-.--", "Y"}, {"--..", "Z"}
+};
+
+void updatePatternDisplay();
+void nextCharacter();
+
+// --- POWER MANAGEMENT ---
+
+void enterSleep() {
+  display.ssd1306_command(SSD1306_DISPLAYOFF); 
+  digitalWrite(RED_LED_PIN, LOW);
+  digitalWrite(GREEN_LED_PIN, LOW);
+  noTone(BUZZER_PIN);
+
+  delay(500); 
+
+  while (digitalRead(BUTTON_PIN) == HIGH) {
+    delay(100); 
+  }
+
+  while (digitalRead(BUTTON_PIN) == LOW) {
+    delay(10);
+  }
+
+  display.ssd1306_command(SSD1306_DISPLAYON);
+  lastActivityTime = millis(); 
+  updatePatternDisplay();
+}
+
+// --- GAME FUNCTIONS ---
+
+void updatePatternDisplay() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  
+  display.setCursor(0, 0);
+  display.print("LVL:"); display.print(currentLevel);
+  display.setCursor(55, 0);
+  display.print("ERR:"); display.print(mistakes); 
+  display.setCursor(100, 0);
+  display.print("S:"); display.print(streak);
+  
+  display.setTextSize(2);
+  display.setCursor(0, 15);
+  display.print(targetChar);
+  display.print(">");
+  display.print(&remainingPattern[remainingIndex]);
+  display.display();
+}
+
+void playMorse(const char* code) {
+  for (int i = 0; code[i] != '\0'; i++) {
+    digitalWrite(RED_LED_PIN, HIGH); // RED for showing the pattern
+    tone(BUZZER_PIN, 1000);
+    delay(code[i] == '.' ? DOT_TIME : DASH_TIME);
+    digitalWrite(RED_LED_PIN, LOW);
+    noTone(BUZZER_PIN);
+    delay(DOT_TIME);
+  }
+}
+
+void nextCharacter() {
+  int maxIdx = (currentLevel == 1) ? 4 : (currentLevel == 2) ? 8 : 26;
+  int idx = random(0, maxIdx);
+  
+  targetChar = morseTable[idx][1][0];
+  strncpy(expectedPattern, morseTable[idx][0], sizeof(expectedPattern));
+  strncpy(remainingPattern, morseTable[idx][0], sizeof(remainingPattern));
+  remainingIndex = 0;
+  
+  updatePatternDisplay();
+  delay(500);
+  playMorse(expectedPattern);
+}
+
+void handleSuccess() {
+  streak++;
+  mistakes = 0;
+  
+  if (streak > highScore) {
+    highScore = streak;
+    EEPROM.update(1, highScore); 
+  }
+  
+  display.clearDisplay();
+  display.setTextSize(2);
+  display.setCursor(15, 10);
+  display.print("CORRECT!");
+  display.display();
+
+  if (streak >= 5 && currentLevel < 3) {
+    currentLevel++;
+    EEPROM.update(0, currentLevel); 
+    streak = 0;
+    
+    int notes[] = {NOTE_E5, NOTE_G5, NOTE_C6, NOTE_G6};
+    for (int i = 0; i < 4; i++) { tone(BUZZER_PIN, notes[i], 80); delay(100); }
+    
+    display.clearDisplay();
+    display.setCursor(15, 10);
+    display.print("LEVEL UP!");
+    display.display();
+    delay(1500);
+  } else {
+    tone(BUZZER_PIN, 1200, 100); delay(100);
+    tone(BUZZER_PIN, 1800, 200);
+    delay(800);
+  }
+  nextCharacter();
+}
+
+void handleError() {
+  mistakes++;
+  streak = 0; 
+  remainingIndex = 0; 
+  
+  if (mistakes >= 3) {
+    tone(BUZZER_PIN, 400, 300); delay(300);
+    tone(BUZZER_PIN, 200, 600);
+    display.clearDisplay();
+    display.setTextSize(2);
+    display.setCursor(10, 0);
+    display.print("RESTART");
+    display.setTextSize(1);
+    display.setCursor(20, 20);
+    display.print("BACK TO LEVEL 1");
+    display.display();
+    
+    currentLevel = 1; streak = 0; mistakes = 0;
+    EEPROM.update(0, currentLevel);
+    delay(2000);
+    nextCharacter();
+  } else {
+    display.clearDisplay();
+    display.setTextSize(2);
+    display.setCursor(10, 10);
+    display.print("X "); display.print(mistakes); display.print("/3!");
+    display.display();
+    tone(BUZZER_PIN, 150, 500); 
+    delay(800);
+    updatePatternDisplay();
+    playMorse(expectedPattern); 
+  }
+}
+
+void processInput(char symbol) {
+  if (symbol == remainingPattern[remainingIndex]) {
+    remainingIndex++;
+    tone(BUZZER_PIN, 1500, 50); 
+    if (remainingPattern[remainingIndex] == '\0') handleSuccess();
+    else updatePatternDisplay();
+  } else {
+    handleError();
+  }
+}
+
+void setup() {
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(RED_LED_PIN, OUTPUT);
+  pinMode(GREEN_LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  display.clearDisplay();
+
+  currentLevel = EEPROM.read(0);
+  highScore = EEPROM.read(1);
+  if (currentLevel == 255 || currentLevel == 0) currentLevel = 1;
+  if (highScore == 255) highScore = 0;
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(25, 12);
+  display.print("MORSE TRAINER");
+  display.display();
+  
+  // Flash both LEDs at startup
+  for (int i = 0; i < 4; i++) {
+    tone(BUZZER_PIN, 500 + (i * 200), 100);
+    digitalWrite(RED_LED_PIN, HIGH);
+    digitalWrite(GREEN_LED_PIN, HIGH);
+    delay(150);
+    digitalWrite(RED_LED_PIN, LOW);
+    digitalWrite(GREEN_LED_PIN, LOW);
+  }
+
+  randomSeed(analogRead(A0));
+  nextCharacter();
+  lastActivityTime = millis();
+}
+
+void loop() {
+  static bool buttonHeld = false;
+  static unsigned long pressStart = 0;
+  bool pressed = (digitalRead(BUTTON_PIN) == LOW);
+  unsigned long now = millis();
+
+  if (pressed) {
+    lastActivityTime = now; 
+    if (!buttonHeld) {
+      buttonHeld = true;
+      pressStart = now;
+      digitalWrite(GREEN_LED_PIN, HIGH); // GREEN for user input
+      tone(BUZZER_PIN, 1000); 
+    }
+  } else if (buttonHeld) {
+    buttonHeld = false;
+    digitalWrite(GREEN_LED_PIN, LOW); 
+    noTone(BUZZER_PIN);
+
+    unsigned long duration = now - pressStart;
+    if (duration > 30) { 
+      char symbol = (duration < DOT_THRESHOLD) ? '.' : '-';
+      processInput(symbol);
+    }
+  }
+
+  if (now - lastActivityTime > SLEEP_TIMEOUT) {
+    enterSleep();
+  }
+}
